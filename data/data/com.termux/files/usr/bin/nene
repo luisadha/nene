@@ -1,8 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/env bash
 # WRAPPER: IMPORTANT DON'T CHANGE ANYTHING HERE    #[ -z "$BASH_VERSION" ] && exec bash "$0" "$@"
 # shellcheck disable=SC1090
+self="${0##*/}"
 PACKAGE="nene"
-VERSION="1.7.3"
+VERSION="1.7.7"
 SUMMARY="Nene is both a static site and a set of Bash tools you can run straight from your terminal"
 NEPI="https://not-echo-not-true.carrd.co" # formerly not-echo-not-true.carrd.co
 V_FLAGS='--version' # GLOBAL FLAGS
@@ -33,14 +34,16 @@ DB_FILE="$HOME/.local/share/nene/update-lists"
 INSTALL="ALT-i: confirm to install this package"
 REMOVE="ALT-r: confirm to remove this package"
 declare -A PROMPT=(
+    [optS]='Indexing URL: '
     [optM0]='Select already installed script'
     [optM1]='Stream and execute online script'
     [optIO]='Input argument for'
-    [optIOIM]='Keyword Arguments'
+    [optIOS]='Separate Arguments'
+    [optIOI]='Inline Arguments'
     [optSWITCH]='Related flags'
     [optIM]='Input value for'
 )
-
+UNKNOWN="unknown"
 
 html2text() {
   sed 's/\\\//\//g' \
@@ -59,18 +62,22 @@ html2text() {
 #                   (-i paket, --install paket)
 _option_data() {
 cat <<'EOF'
-u update                      Update local package repository data from the server.
-s select-url                  Open the source page or website of each package, This option can also be combined with -c (copy: Copy selected a url into clipboard) or -o (open: mean open a selected url, Same as -s).
-h help                        Display this help message and exit.
-m mode-online=                Set data source: 1 for online packages, 0 for offline local packages, Both modes open the interactive menu interface.
-v version                     Show program version information.
-i install+                    Install the selected package (auto-handles updates), This option can also be combined with -q (quiet: Suppress fzf output) or -n (dry-run).
-I info-all                    Display detailed information about all available packages.
-r remove+                     Uninstall the selected packages from the system.
-a api-termux                  Enable running Nene scripts directly from shared websites or URLs.
-n dry-run                     No action; perform a simulation of events that would occur.
-H homepage                    Open the official homepage of Nene.
-d debug                       Enable debug mode. The program logs detailed diagnostic information and writes it to ~/nene-nohup.out.
+u update                        Update local package repository data from the server.
+s select-url                    Open the source page or website of each package, This option can also be combined with -c (copy: Copy selected a url into clipboard) or -o (open: mean open a selected url, Same as -s).
+h help                          Display this help message and exit.
+m mode-online=                  Set data source: 1 for online packages, 0 for offline local packages, Both modes open the interactive menu interface.
+v version                       Show program version information.
+i install+                      Install the selected package (auto-handles updates), This option can also be combined with -q (quiet: Suppress fzf output) or -n (dry-run).
+I info-all                      Display detailed information about all available packages.
+r remove+                       Uninstall the selected packages from the system.
+a api-termux                    Enable running Nene scripts directly from shared websites or URLs.
+n dry-run                       No action; perform a simulation of events that would occur.
+H homepage                      Open the official homepage of Nene.
+d debug                         Enable debug mode. The program logs detailed diagnostic information and writes it to ~/nene-nohup.out.
+A create-alias-nonbash          Create shell aliases for installed packages (zsh/fish only)
+Io interactive-options          Summary of flags that take a separate value (flag, space, value), e.g. *i PKG
+Im interactive-modes            Summary of flags that take an inline value (flag=VALUE), e.g. *flag=VALUE
+c completion+                   Print the TAB completion script for SHELL (bash, zsh, or fish only)
 EOF
 }
  
@@ -135,23 +142,22 @@ separate_opt() {
     print "--" o
   }' | _join
 }
- 
-# Nilai gaya GNU     -> --mode-online=
+
 inline_opt() {
-  _option_data | awk '$2 ~ /=$/ { print "--" $2 }' | _join
+  _option_data | awk '$2 ~ /=$/ {
+    # Jika kolom kedua hanya 1 karakter sebelum '=', beri 1 strip, selain itu 2 strip
+    if ($2 ~ /^[^=]=$/) {
+      print "-" $2
+    } else {
+      print "--" $2
+    }
+  }'
 }
- 
-# Semua opsi (pendek + panjang) sebagai array, satu per elemen.
 
-read -ra ALL_FLAGZ <<< "$(short_opt) $(long_opt)"
- 
-
-
-
+# 2. Penggunaan mapfile di LUAR fungsi
+mapfile -t INLINE_ARR < <(inline_opt | xargs -d'\')
+mapfile -t SEPARATE_ARR < <(separate_opt | xargs -d'\')
 mapfile -t ALL_FLAGS < <(available_options | xargs -d'\')
-
-
-
 
 
 catch_any_error() {
@@ -216,25 +222,24 @@ checking_update() {
 curl -s https://api.github.com/repos/luisadha/$pkg/releases/latest | grep "browser_download_url.*\.deb"|cut -d '"' -f 4
 }
 default_apps() {
- if [[ -n "$BASHER_ROOT" && -d "$BASHER_PKG" ]]; then
-    exec python3 "${BASHER_PKG}/not-echo-not-true.py"
-    return 0
-  else
-    exec python3 "${PREFIX}/libexec/not-echo-not-true.py"
- fi
-}
-online_apps() {
-    read -r __url__ < <(curl -s "$NEPI" |
-    html2text |
-    grep -oP '(?<=\])\(\K[^)]+' |
-    grep '^https\?://' |
-    grep -E 'github\.com|github\.io|luisadha\.my\.id' |
-    sort -ur |
-    awk '{print $0 "\t" gensub(".*/", "", "g", $0)}' |
-    fzf --with-nth=2 --prompt="Choose (script): " --delimiter='\t');
-    [ -z "$__url__" ] &&  echo -e "\nCaught ^" || . <(curl -sL $__url__);
+    local py_basher="${BASHER_PKG}/not-echo-not-true.py"
+    local py_libexec="${PREFIX}/libexec/not-echo-not-true.py"
 
+    if [[ -n "$BASHER_ROOT" && -f "$py_basher" ]]; then
+        exec python3 "$py_basher"
+
+    elif [[ -n "$PREFIX" && -f "$py_libexec" ]]; then
+        exec python3 "$py_libexec"
+
+    else
+        printf '%s: no interactive interface is available on this system.\n' \
+            "${0##*/}" >&2
+        printf 'Use one of the options below instead.\n\n' >&2
+        show_help ALL_FLAGS
+        return 0
+    fi
 }
+
 fzf_walker() {
 
   connect=$(if check_connection; then echo; else offline_status; exit $?; fi);
@@ -245,7 +250,7 @@ fzf_walker() {
         local url
         url=$(curl -s "$NEPI" \
             | html2text \
-            | fzf --ghost="$connect" --header="Indexing URL: ")
+            | fzf --ghost="$connect" --header="${PROMPT['optS']}")
         echo "$url" > "$URL_CACHE"
         echo "$url"
     fi
@@ -307,17 +312,6 @@ version() {
 echo "nene v${VERSION}"
 return 0
 }
-set_mode() {
-  case "$1" in
-    0|1) MODE=$1 ;;
-    *) echo "Invalid mode: '${1}' (use 0 or 1)" >&2; exit 2 ;;
-  esac
-}
-
-#if [[ "$1" == "-m" || "$1" == "--m" ]]; then
-#  echo -e "Invalid option, Did you means \`-m=1' ?";
-#    exit 1
-#fi
 
 offline_status() {
    echo -e "No internet connections";
@@ -328,13 +322,13 @@ error_exit_seconds ()
   echo "$DRY_RUN_PROMPT Deb file URL not found in release JSON. Check GitHub repository structure. (code: ${HTTP_STATUS:=404})";
 return 1
 }
-
-url_regex='^(https?|ftp)://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(:[0-9]+)?(/.*)?$'
-
 handle_positional() {
   local arg=$1
+  local url_regex='^(https?://)?([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(:[0-9]+)?(/[^[:space:]]*)?$'
+
   if [[ $arg =~ $url_regex ]]; then
-    curl -L "$arg" | bash
+    [[ $arg =~ ^https?:// ]] || arg="https://$arg"
+    curl -fsSL "$arg" | bash
     echo ""
     read -r -p "Process completed."
   else
@@ -348,6 +342,170 @@ default_apps; # deprecreted
 #nene --mode-online=0
 exit 0
 fi
+for_bash_completion() {
+    local name="${0##*/}"
+
+    cat <<'EOF'
+_nene_completion() {
+  COMPREPLY=()
+  local cmd="${COMP_WORDS[0]}"
+  local word="${COMP_WORDS[COMP_CWORD]}"
+  local prev="${COMP_WORDS[COMP_CWORD-1]}"
+  local data_dir="${NENE_DATA_DIR:-$HOME/.local/share/nene}"
+  local list_file
+
+  if [[ "$COMP_CWORD" -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "$("$cmd" flags 2>/dev/null)" -- "$word") )
+    return
+  fi
+
+  case "$prev" in
+    -r|-rq|--remove)  list_file="$data_dir/pkg-installed" ;;
+    -i|-iq|--install) list_file="$data_dir/update-lists" ;;
+    *) return ;;
+  esac
+
+  if [[ -f "$list_file" ]]; then
+    local -a completions
+    mapfile -t completions < "$list_file"
+    COMPREPLY=( $(compgen -W "${completions[*]}" -- "$word") )
+  fi
+}
+EOF
+
+    printf 'complete -F _nene_completion %s\n' "$name"
+    if [[ "$name" == *.sh ]]; then
+        printf 'complete -F _nene_completion %s\n' "${name%.sh}"
+    fi
+}
+###
+for_zsh_completion() {
+    local name="${0##*/}"
+    local -a targets=(nene nene-dl.sh)
+    # tambahkan nama pemanggilan aktual (mis. symlink lain) bila belum ada
+    [[ " ${targets[*]} " == *" $name "* ]] || targets+=("$name")
+
+    cat <<'EOF'
+_nene_completion() {
+  local cmd="${words[1]}"
+  local opt="${words[2]}"
+  local data_dir="${NENE_DATA_DIR:-$HOME/.local/share/nene}"
+  local list_file out
+  local -a items used
+
+  # Argumen pertama: opsi (keluaran `<cmd> flags`, spasi atau baris baru)
+  if (( CURRENT == 2 )); then
+    out=$("$cmd" flags 2>/dev/null)
+    items=( ${=out} )
+    compadd -a items
+    return
+  fi
+
+  # Argumen berikutnya bergantung pada opsi pertama
+  case "$opt" in
+    -r*|--remove)  list_file="$data_dir/pkg-installed" ;;
+    -i*|--install) list_file="$data_dir/update-lists" ;;
+    -m|--mode-online)
+      (( CURRENT == 3 )) && compadd -- 0 1
+      return ;;
+    *) return ;;
+  esac
+
+  [[ -r $list_file ]] || return
+
+  items=( ${(f)"$(< $list_file)"} )
+  used=( ${words[3,CURRENT-1]} )     # paket yang sudah diketik
+  items=( ${items:|used} )           # buang yang sudah dipakai
+  compadd -a items
+}
+EOF
+
+    printf '_nene_targets=( %s )\n' "${targets[*]}"
+
+    cat <<'EOF'
+if (( $+functions[compdef] )); then
+  compdef _nene_completion $_nene_targets
+else
+  # compinit belum jalan: daftarkan setelah compdef tersedia
+  _nene_register_later() {
+    (( $+functions[compdef] )) || return 0
+    compdef _nene_completion $_nene_targets
+    precmd_functions=( ${precmd_functions:#_nene_register_later} )
+    unfunction _nene_register_later
+  }
+  precmd_functions+=( _nene_register_later )
+fi
+EOF
+}
+###
+for_fish_completion() {
+:
+}
+unknown_shell_completion() {
+echo "Error: Unknown shell. type: nene --completion [bash|zsh|fish]" >&2
+}
+
+create_alias_non_bash() {
+    local pkg_file="$HOME/.local/share/nene/pkg-installed"
+    local login_shell rc_file pkg
+    local begin="# >>> nene aliases >>>"
+    local end="# <<< nene aliases <<<"
+    local -a pkgs=()
+
+    # Read the installed package list (skip empty lines)
+    if [[ -f "$pkg_file" ]]; then
+        while IFS= read -r pkg; do
+            [[ -n "$pkg" ]] && pkgs+=("$pkg")
+        done < "$pkg_file"
+    fi
+
+    if [[ ${#pkgs[@]} -eq 0 ]]; then
+        echo "Error: You have not installed any packages yet." >&2
+        return 1
+    fi
+
+    # Detect login shell
+    login_shell=$(basename "${SHELL:-}")
+
+    case "$login_shell" in
+        zsh)
+            rc_file="$HOME/.zshrc"
+            ;;
+        fish)
+            rc_file="$HOME/.config/fish/config.fish"
+            mkdir -p "$(dirname "$rc_file")"
+            ;;
+        *)
+            echo "Error: Your login shell ($login_shell) is not supported. Only zsh and fish need this." >&2
+            return 1
+            ;;
+    esac
+
+    touch "$rc_file"
+
+    # Remove the old nene block so running this twice doesn't duplicate aliases
+    sed -i "\|^${begin}\$|,\|^${end}\$|d" "$rc_file"
+
+    {
+        echo "$begin"
+        for pkg in "${pkgs[@]}"; do
+            case "$login_shell" in
+                zsh)  printf 'alias %s="bash -c =%s"\n' "$pkg" "$pkg" ;;
+                fish) printf "alias %s 'bash -c (command -s %s)'\n" "$pkg" "$pkg" ;;
+            esac
+        done
+        echo "$end"
+    } >> "$rc_file"
+
+    echo "Created ${#pkgs[@]} alias(es) in $rc_file"
+    echo "Restart your shell or run: source $rc_file"
+}
+set_mode() {
+  case "$1" in
+    0|1) export MODE=$1 ;;
+    *) echo "Invalid mode: '${1}' (use 0 or 1)" >&2; exit 2 ;;
+  esac
+}
 
 end_opts=0
 while [[ $# -gt 0 ]]; do
@@ -362,138 +520,23 @@ fi
     separate_opt
     inline_opt
     break;;
-    --completion)
+    -c*|--completion)
         # Handler untuk --cometions
     case "$2" in
         bash)
-            cat << 'EOF'
-_nene() {
-  COMPREPLY=()
-  local word="${COMP_WORDS[COMP_CWORD]}"
-  local prev="${COMP_WORDS[COMP_CWORD-1]}"
-
-  if [[ "$COMP_CWORD" -eq 1 ]]; then
-    COMPREPLY=( $(compgen -W "$(nene flags)" -- "$word") )
-
-  elif [[ "$prev" == "-r" ]] || [[ "$prev" == "--remove" ]]; then
-    local list_file="$HOME/.local/share/nene/pkg-installed"
-    if [[ -f "$list_file" ]]; then
-      mapfile -t completions < "$list_file"
-      COMPREPLY=( $(compgen -W "${completions[*]}" -- "$word") )
-    fi
-  elif [[ "$prev" == "-i" ]] || [[ "$prev" == "-iq" ]] || [[ "$prev" == "--install" ]]; then
-    local list_file="$HOME/.local/share/nene/update-lists"
-
-    if [[ -f "$list_file" ]]; then
-      mapfile -t completions < "$list_file"
-      COMPREPLY=( $(compgen -W "${completions[*]}" -- "$word") )
-    fi
-  fi
-}
-
-complete -F _nene nene
-EOF
-            exit 0
-            ;; 
+    for_bash_completion; exit 0;; 
         zsh)
-cat << 'EOF'
-#compdef nene
-
-# Completion zsh untuk nene.
-#   nene <TAB>            -> daftar opsi
-#   nene -r <TAB>         -> paket yang terpasang
-#   nene -i <TAB>         -> paket yang bisa dipasang
-#   nene -m <TAB>         -> 0 / 1
-# Paket yang sudah ditulis di baris perintah tidak ditawarkan lagi.
-
-_nene() {
-  local data_dir="$HOME/.local/share/nene"
-  local opt="${words[2]}"
-  local list_file out
-  local -a items used
-
-  # Argumen pertama: opsi. Keluaran `nene flags` boleh spasi atau baris baru.
-  if (( CURRENT == 2 )); then
-    out=$(nene flags 2>/dev/null)
-    items=( ${=out} )
-    compadd -a items
-    return
-  fi
-
-  # Argumen berikutnya: bergantung pada opsi pertama.
-  case "$opt" in
-    -r*|--remove)
-      list_file="$data_dir/pkg-installed" ;;
-    -i*|--install)
-      list_file="$data_dir/update-lists" ;;
-    -m|--mode-online)
-      (( CURRENT == 3 )) && compadd -- 0 1
-      return ;;
-    *)
-      return ;;
-  esac
-
-  [[ -r $list_file ]] || return
-
-  items=( ${(f)"$(< $list_file)"} )
-  used=( ${words[3,CURRENT-1]} )          # paket yang sudah diketik
-  compadd -F used -a items
-}
-
-# Dua cara pakai: di-autoload dari fpath (file bernama _nene),
-# atau di-eval langsung: eval "$(nene completion zsh)"
-if [[ ${funcstack[1]} == _nene ]]; then
-  _nene "$@"
-else
-  compdef _nene nene
-fi
-EOF
-      break
-        ;;
+    for_zsh_completion; exit 0;;
         fish)
-            cat << 'EOF'
-function __nene_using_position
-    set -l cmd (commandline -opc)
-    if [ (count $cmd) -eq $argv[1] ]
-        return 0
-    end
-    return 1
-end
-
-function __nene_previous_is
-    set -l cmd (commandline -opc)
-    if [ (count $cmd) -gt 1 ]
-        if contains -- $cmd[-1] $argv
-            return 0
-        end
-    end
-    return 1
-end
-
-# Hapus completion bawaan jika ada, lalu definisikan ulang
-complete -c nene -e
-
-# Posisi pertama (Flags utama)
-complete -c nene -n '__nene_using_position 2' -a '(nene flags)'
-
-# Completion untuk -r / --remove
-complete -c nene -n '__nene_previous_is -r --remove' -a '(cat $HOME/.local/share/nene/pkg-installed 2>/dev/null)'
-
-# Completion untuk -i / -iq / --install
-complete -c nene -n '__nene_previous_is -i -iq --install' -a '(cat $HOME/.local/share/nene/update-lists 2>/dev/null)'
-EOF
-            exit 0
-            ;;
+    for_fish_completion; exit 0;;
         *)
-            echo "Error: Shell tidak dikenal. Gunakan: nene --completion [bash|zsh|fish]" >&2
-            exit 1
-            ;;
+    unknown_shell_completion; exit 1;;
     esac
      ;;
     -Im|--interactive-modes)     
 
     # Masukkan data opsi secara langsung ke fzf menggunakan printf
-    selected_opt=$(printf "%s\n" "-m=" "--mode-online=" | fzf --reverse --header="${PROMPT['optIOIM']}")
+    selected_opt=$(printf "%s\n" "-m=" "$INLINE_ARR" | fzf --reverse --header="${PROMPT['optIOI']}")
 
     if [ -n "$selected_opt" ]; then
         # Bersihkan spasi di awal opsi yang dipilih
@@ -505,25 +548,25 @@ EOF
             read -r user_args < /dev/tty
 
             if [ -n "$user_args" ]; then
-                nene "${clean_opt}${user_args}"
+                "${0##*/}" "${clean_opt}${user_args}"
             else
-                nene "${clean_opt}"
+                "${0##*/}" "${clean_opt}"
             fi
         else
             echo -ne "\t Input argument for ${clean_opt}: " > /dev/tty
             read -r user_args < /dev/tty
 
             if [ -n "$user_args" ]; then
-                nene "$clean_opt" "$user_args"
+                "${0##*/}" "$clean_opt" "$user_args"
             else
-                nene "$clean_opt"
+                "${0##*/}" "$clean_opt"
             fi
         fi
     fi
     break;;
     -Io|--interactive-options)
      #set -xv 
-      selected_opt=$(show_help ALL_FLAGZ | sed -n '/Options:/,$p' | grep -E -- '^ *(-i\b|--install\b|-r\b|--remove)' | fzf --reverse --header="${PROMPT['optIOIM']}" )
+      selected_opt=$(printf "%s\n" $SEPARATE_ARR | fzf --reverse --header="${PROMPT['optIOS']}" )
 
 if [ -n "$selected_opt" ]; then
     clean_opt=$(echo "$selected_opt" | awk '{print $1}')
@@ -601,50 +644,70 @@ bind -x '"\t": _tab_replacement_readline'
     rm -rf "$tmp_parent"
     REPLY=$(echo "$REPLY" | xargs)
     if [ -n "$REPLY" ]; then
-        nene "$clean_opt" "$REPLY"
+        "${0##*/}" "$clean_opt" "$REPLY"
     else
-        nene "$clean_opt"
+        "${0##*/}" "$clean_opt"
     fi
 fi
 
       break;;
     -a|--api-termux)
       addon; shift;;
-    -s*|--select-url)
-    opts="${1#-s}"
-    [[ -z "$opts" ]] && opts="o"
-    [[ "$1" == "--select-url" ]] && opts="o"
-    
-    url=$(fzf_walker)  # panggil sekali
+    -A|--create-alias-nonbash)
+      create_alias_non_bash;
+      shift;;
+-s*|--select-url)
+            opts="${1#-s}"
+            [[ "$1" == "--select-url" ]] && opts="o"
 
-    for opt in $(echo "$opts" | grep -o .); do
-        case "$opt" in
-            c)
-                if [[ "$1" =~ ^-sc$ ]]; then
-                echo "$url" | termux-clipboard-set
-                [[ ! "$url" == "" ]] && termux-toast "Copied!"
-                 break
-                 # akhiri bagian sc meski gak ngefek, best practice aja
-                fi
-                ;;
-            o)
-                if [[ "$1" =~ ^-sco$ ]]; then
-                termux-open-url "$url" &> /dev/null;
-                [[ ! "$url" == "" ]] && termux-toast "Copied!"
-                 break
-                 # akhiri bagian sco supaya ga bocor ke s
-                fi
-                # back to parent s juga sama dengan o
-                termux-open-url "$url" &> /dev/null;
-                ;;
-            *)
-                echo -n # output kosong menandakan escape aman dan opsi -s dan --select-url bebas dari error
-                ;;
-        esac
-    done
+            # validate first, before fzf opens
+            if [[ ! "$opts" =~ ^[chol]*$ ]]; then
+                echo "Unknown flag: $1 (valid letters: c h o l)" >&2
+                shift; continue
+            fi
+            f_c=0 f_h=0 f_o=0 f_l=0
+            [[ "$opts" == *c* ]] && f_c=1
+            [[ "$opts" == *h* ]] && f_h=1
+            [[ "$opts" == *o* ]] && f_o=1
+            [[ "$opts" == *l* ]] && f_l=1
 
-    # reset cache setelah semua operasi selesai
-    : > "$URL_CACHE"
+            if (( f_l && (!f_c || f_h || f_o) )); then
+                echo "Flag l can only be combined with c (-scl / -slc): $1" >&2
+                shift; continue
+            fi
+            if (( f_h && !f_c )); then
+                echo "Flag h only works together with c (-sch / -scho): $1" >&2
+                shift; continue
+            fi
+
+            url=$(fzf_walker)  # call once
+
+            [[ -z "$url" ]] && {
+                : > "$URL_CACHE"
+                shift
+                continue
+            }
+
+            if (( f_l )); then
+                # label = last path segment, without query/fragment
+                label="${url%%[?#]*}"; label="${label%/}"; label="${label##*/}"
+                printf '%s' "$label" | termux-clipboard-set
+                termux-toast "Copied label: $label"
+            else
+                text="$url"
+                (( f_h )) && text="${text#*://}"   # h = strip https://
+                if (( f_c )); then
+                    printf '%s' "$text" | termux-clipboard-set
+                fi
+                if (( f_o || ! f_c )); then
+                    termux-open-url "$url" &> /dev/null &   # open always uses the full URL
+                fi
+                if   (( f_c && f_o )); then termux-toast "Copied & opened: ${text}"
+                elif (( f_c ));        then termux-toast "Copied!"
+                fi
+            fi
+     # reset cache after the operation is done
+     : > "$URL_CACHE"
     shift
     ;;
     -h|--help)
@@ -682,10 +745,11 @@ export DRY_RUN_PROMPT="[DRY-RUN MODE]"; shift;;
             echo "$DRY_RUN_PROMPT would remove '$pkg' from $PKGS_INSTALLED"
           else
             sed -i "/^$pkg$/d" "$PKGS_INSTALLED"
+            dpkg -r "${pkg}"
           fi
-        else
-          echo "Package '$pkg' not found."
-          exit 2
+        else 
+          echo "Package '$pkg' successfully removed."
+          exit $?
         fi
       else
         if $DRY_RUN_MODE; then
@@ -702,7 +766,7 @@ export DRY_RUN_PROMPT="[DRY-RUN MODE]"; shift;;
         exit 0
       fi
 
-      # Quiet: langsung hapus kalau hasil fzf tinggal satu (sama seperti -iq).
+# Quiet: langsung hapus kalau hasil fzf tinggal satu (sama seperti -iq).
       # Normal: hapus lewat alt-r.
       if $QUIET_MODE; then
         REMOVE_BIND="one:execute(dpkg -r \"\$pkg\")+abort"
@@ -713,10 +777,10 @@ export DRY_RUN_PROMPT="[DRY-RUN MODE]"; shift;;
       read -r __url__ __endpoint__ < <(curl -s "${NEPI}" | html2text| awk '{endpoint=gensub(".*/", "", "g", $0)
       full="https://luisadha.github.io/" endpoint
       print full "\t" endpoint }' | fzf --no-input --header-first -0 --with-nth=2 --header="$REMOVE: " --delimiter=$'\t' --bind="$REMOVE_BIND" -q ${pkg:-$__url__} );
-      echo "Package '$pkg' successfully removed."
+#      echo "Package '$pkg' successfully removed."
       exit $?;
       ;;
-    *|--install)
+    -i*|--install)
       # -i / --install, boleh digabung: -iq (quiet), -in (dry-run), -iqn
       [[ $1 == --install || $1 =~ ^-i[qn]*$ ]] || { echo "${UNKNOWN} : $1" >&2; exit 2; }
       [ -z "$2" ] && echo "Argument required for $1 <package>" >&2 && exit 1
@@ -847,13 +911,16 @@ sort -u "$PKG_SHARE_NENE/pkg-installed" -o "$PKG_SHARE_NENE/pkg-installed"
       ;;
     -m|--mode-online)                       # separate: -m 1 / --mode-online 1
       [[ $# -ge 2 ]] || { echo "Argument required for $1 <0|1>" >&2; exit 2; }
-      set_mode "$2"; shift 2 continue;;
-    -m=*|--mode-online=*)                   # inline: -m=1 / --mode-online=1
-      set_mode "${1#*=}" shift continue;;
-    --)     end_opts=1 shift continue;;
-    --*)    echo "${UNKNOWN} : $1" >&2 shift;;
-    -?*)    echo "${UNKNOWN} : $1" >&2 shift;;
-    *)      handle_positional "$1" shift;; 
+      set_mode "$2"
+      shift 2;;
+    -m=1 | --mode-online=1) MODE="${1#*=}"
+      shift;;
+    -m=0 | --mode-online=0)  MODE="${1#*=}"
+      shift;;
+    --)     end_opts=1; shift; continue;;
+    --*)    echo "${UNKNOWN} : $1" >&2; shift;;
+    -?*)    echo "${UNKNOWN} : $1" >&2; shift;;
+    *)      handle_positional "$1"; shift;; 
    esac
 done
 
