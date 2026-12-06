@@ -322,23 +322,19 @@ error_exit_seconds ()
   echo "$DRY_RUN_PROMPT Deb file URL not found in release JSON. Check GitHub repository structure. (code: ${HTTP_STATUS:=404})";
 return 1
 }
-
-url_regex='^(https?|ftp)://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(:[0-9]+)?(/.*)?$'
-
 handle_positional() {
   local arg=$1
+  local url_regex='^(https?://)?([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(:[0-9]+)?(/[^[:space:]]*)?$'
+
   if [[ $arg =~ $url_regex ]]; then
-    if [[ ! $arg =~ ^https?:// ]]; then
-      arg="https://$arg"
-    fi 
-  curl -L "$arg" | bash
+    [[ $arg =~ ^https?:// ]] || arg="https://$arg"
+    curl -fsSL "$arg" | bash
     echo ""
     read -r -p "Process completed."
   else
     echo "No valid URL or option provided: $arg" >&2
   fi
 }
-
 cluster_has() { [[ $1 == -[!-]* && $1 == *"$2"* ]]; }
 
 if [[ $# -eq 0 ]]; then
