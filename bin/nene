@@ -63,7 +63,7 @@ html2text() {
 _option_data() {
 cat <<'EOF'
 u update                        Update local package repository data from the server.
-s select-url                    Open the source page or website of each package, This option can also be combined with -c (copy: Copy selected a url into clipboard) or -o (open: mean open a selected url, Same as -s).
+s select-url                    Open a package's source page; combine with c (copy URL), h (omit https://), o (open), or l (copy label, -scl/-slc only)
 h help                          Display this help message and exit.
 m mode-online=                  Set data source: 1 for online packages, 0 for offline local packages, Both modes open the interactive menu interface.
 v version                       Show program version information.
