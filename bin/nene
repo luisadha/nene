@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090
 self="${0##*/}"
 PACKAGE="nene"
-VERSION="1.7.6"
+VERSION="1.7.7"
 SUMMARY="Nene is both a static site and a set of Bash tools you can run straight from your terminal"
 NEPI="https://not-echo-not-true.carrd.co" # formerly not-echo-not-true.carrd.co
 V_FLAGS='--version' # GLOBAL FLAGS
@@ -661,37 +661,57 @@ fi
       create_alias_non_bash;
       shift;;
 -s*|--select-url)
-    opts="${1#-s}"
-    [[ "$1" == "--select-url" ]] && opts="o"
+            opts="${1#-s}"
+            [[ "$1" == "--select-url" ]] && opts="o"
 
-    url=$(fzf_walker)  # panggil sekali
+            # validate first, before fzf opens
+            if [[ ! "$opts" =~ ^[chol]*$ ]]; then
+                echo "Unknown flag: $1 (valid letters: c h o l)" >&2
+                shift; continue
+            fi
+            f_c=0 f_h=0 f_o=0 f_l=0
+            [[ "$opts" == *c* ]] && f_c=1
+            [[ "$opts" == *h* ]] && f_h=1
+            [[ "$opts" == *o* ]] && f_o=1
+            [[ "$opts" == *l* ]] && f_l=1
 
-    [[ -z "$url" ]] && {
-        : > "$URL_CACHE"
-        shift
-        continue
-    }
+            if (( f_l && (!f_c || f_h || f_o) )); then
+                echo "Flag l can only be combined with c (-scl / -slc): $1" >&2
+                shift; continue
+            fi
+            if (( f_h && !f_c )); then
+                echo "Flag h only works together with c (-sch / -scho): $1" >&2
+                shift; continue
+            fi
 
-    case "$opts" in
-        c)
-            echo -n "$url" | termux-clipboard-set
-            termux-toast "Copied!"
-            ;;
-        co)
-            echo -n "$url" | termux-clipboard-set
-            termux-open-url "$url" &> /dev/null &
-            termux-toast "Copied & opened!"
-            ;;
-        o|"")
-            termux-open-url "$url" &> /dev/null &
-            ;;
-        *)
-            echo -n
-            ;;
-    esac
+            url=$(fzf_walker)  # call once
 
-    # reset cache setelah operasi selesai
-    : > "$URL_CACHE"
+            [[ -z "$url" ]] && {
+                : > "$URL_CACHE"
+                shift
+                continue
+            }
+
+            if (( f_l )); then
+                # label = last path segment, without query/fragment
+                label="${url%%[?#]*}"; label="${label%/}"; label="${label##*/}"
+                printf '%s' "$label" | termux-clipboard-set
+                termux-toast "Copied label: $label"
+            else
+                text="$url"
+                (( f_h )) && text="${text#*://}"   # h = strip https://
+                if (( f_c )); then
+                    printf '%s' "$text" | termux-clipboard-set
+                fi
+                if (( f_o || ! f_c )); then
+                    termux-open-url "$url" &> /dev/null &   # open always uses the full URL
+                fi
+                if   (( f_c && f_o )); then termux-toast "Copied & opened: ${text}"
+                elif (( f_c ));        then termux-toast "Copied!"
+                fi
+            fi
+     # reset cache after the operation is done
+     : > "$URL_CACHE"
     shift
     ;;
     -h|--help)
