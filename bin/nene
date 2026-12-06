@@ -328,7 +328,10 @@ url_regex='^(https?|ftp)://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(:[0-9]+)?(/.*)?$'
 handle_positional() {
   local arg=$1
   if [[ $arg =~ $url_regex ]]; then
-    curl -L "$arg" | bash
+    if [[ ! $arg =~ ^https?:// ]]; then
+      arg="https://$arg"
+    fi 
+  curl -L "$arg" | bash
     echo ""
     read -r -p "Process completed."
   else
