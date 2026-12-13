@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090
 self="${0##*/}"
 PACKAGE="nene"
-VERSION="1.7.7"
+VERSION="1.7.8"
 SUMMARY="Nene is both a static site and a set of Bash tools you can run straight from your terminal"
 NEPI="https://not-echo-not-true.carrd.co" # formerly not-echo-not-true.carrd.co
 V_FLAGS='--version' # GLOBAL FLAGS
@@ -444,7 +444,52 @@ for_fish_completion() {
 unknown_shell_completion() {
 echo "Error: Unknown shell. type: nene --completion [bash|zsh|fish]" >&2
 }
-
+###
+missing_deps() {   # cetak paket yang belum terpasang
+  local info=$1 dep
+  jq -e '(.dependencies.pkg // []) | type == "array" and all(.[]; type == "string")' \
+    "$info" >/dev/null || { echo "info.json tidak valid" >&2; return 1; }
+  while IFS= read -r dep; do
+    [[ $dep =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || { echo "nama paket tidak sah: $dep" >&2; return 5; }
+    dpkg-query -W -f='${Status}' "$dep" 2>/dev/null | grep -q 'install ok installed' || echo "$dep"
+  done < <(jq -r '.dependencies.pkg // [] | .[]' "$info")
+}
+###
+install_deps() {
+  local out
+  local -a missing
+  out=$(missing_deps "$1") || return
+  [[ -n $out ]] || return 0
+  mapfile -t missing <<<"$out"
+  pkg install -y "${missing[@]}" || return 5
+}
+###
+handle_deps() {   # handle_deps NAMA_PAKET DRY_RUN
+  local name=$1 dry=$2 info out code rc=0
+  info=$(mktemp) || return 1
+  code=$(curl -sSL -o "$info" -w '%{http_code}' \
+    "https://raw.githubusercontent.com/luisadha/$name/HEAD/info.json") || code=000
+  case $code in
+    200) ;;
+    404) rm -f "$info"; return 0 ;;   # tidak ada info.json = tanpa dependensi
+    *) echo "Gagal unduh info.json ($code): $name" >&2; rm -f "$info"; return 3 ;;
+  esac
+  if [[ $dry == true ]]; then
+    out=$(missing_deps "$info") || rc=$?
+    (( rc == 0 )) && echo "[DRY-RUN] dependensi kurang: ${out:-tidak ada}" | tr '\n' ' ' && echo
+  else
+    install_deps "$info" || rc=$?
+  fi
+  rm -f "$info"
+  return "$rc"
+}
+###
+record_installed() {
+  mkdir -p "$PKG_SHARE_NENE"
+  echo "$1" >> "$PKG_SHARE_NENE/pkg-installed"
+  sort -u "$PKG_SHARE_NENE/pkg-installed" -o "$PKG_SHARE_NENE/pkg-installed"
+}
+###
 create_alias_non_bash() {
     local pkg_file="$HOME/.local/share/nene/pkg-installed"
     local login_shell rc_file pkg
@@ -782,132 +827,102 @@ export DRY_RUN_PROMPT="[DRY-RUN MODE]"; shift;;
       ;;
     -i*|--install)
       # -i / --install, boleh digabung: -iq (quiet), -in (dry-run), -iqn
+
       [[ $1 == --install || $1 =~ ^-i[qn]*$ ]] || { echo "${UNKNOWN} : $1" >&2; exit 2; }
-      [ -z "$2" ] && echo "Argument required for $1 <package>" >&2 && exit 1
+      [ -z "${2:-}" ] && echo "Argument required for $1 <package>" >&2 && exit 2
+      pkg="$2"
+      Package="$pkg"
+      [[ $pkg =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { echo "Nama paket tidak sah: $pkg" >&2; exit 2; }
+
+      action='execute(tmpfile=$(mktemp) && wget -O "$tmpfile" {3} && dpkg -i "$tmpfile"; rm -f "$tmpfile")+abort'
       if cluster_has "$1" q; then
         if check_connection; then echo; else offline_status; exit $?; fi
         QUIET_MODE=true
-        export FZF_DEFAULT_OPTS=(--bind="one:execute(tmpfile=\$(mktemp) && wget -O \"\$tmpfile\" {3} && dpkg -i \"\$tmpfile\" && rm -f \"\$tmpfile\" && exit)+abort" )
+        fzf_args=(--bind="one:$action")
       else
         QUIET_MODE=false
-        export FZF_DEFAULT_OPTS=(--bind="alt-i:execute(tmpfile=\$(mktemp) && wget -O \"\$tmpfile\" {3} && dpkg -i \"\$tmpfile\" && rm -f \"\$tmpfile\" && exit)+abort" )
+        fzf_args=(--bind="alt-i:$action")
       fi
+
+      DRY_RUN_MODE=false
+      DRY_RUN_PROMPT=""
       if cluster_has "$1" n; then
         DRY_RUN_MODE=true
-        __dry_run_ifi() {
-          echo "$GLOBAL_NOTIF_DRY_RUN"
-        }
+        DRY_RUN_PROMPT="[DRY-RUN MODE]"
+        fzf_args=(--filter="$pkg")
+      fi
+
+      # Versi terpasang (jika ada)
+      EXIST=false
+      command -v "$pkg" >/dev/null 2>&1 && EXIST=true
+      INSTALLED_VERSION=$(dpkg -s "$pkg" 2>/dev/null | awk '/^Version:/ {print $2}' | cut -d- -f1) || true
+
+      # Versi terbaru dari GitHub
+      API_URL="https://api.github.com/repos/luisadha/$pkg/releases/latest"
+      LATEST_JSON=$(curl -fsSL "$API_URL") || { echo "No release data found for $pkg." >&2; exit 3; }
+      LATEST_VERSION=$(jq -r .tag_name <<< "$LATEST_JSON" | sed 's/^v//')
+      LATEST_BODY=$(jq -r .body <<< "$LATEST_JSON")
+      if [ "$LATEST_VERSION" = "null" ]; then
+        echo "No release data found for $pkg." >&2
+        exit 1
+      fi
+
+      # Tentukan pesan aksi
+      if [ "$EXIST" = true ]; then
+        if dpkg -s "$pkg" >/dev/null 2>&1; then
+          [ "$DRY_RUN_MODE" = true ] || record_installed "$pkg"
+          dpkg-query -W -f='${Package}\t${Description}\t' "$pkg"
+        fi
+        if [ "$INSTALLED_VERSION" = "$LATEST_VERSION" ]; then
+          echo "already up to date (v$INSTALLED_VERSION)."
+          exit 0
+        fi
+        ASK_TO_ACTION="Would you like to upgrade?"
+        echo "Current: $pkg $INSTALLED_VERSION"
+        echo -e "Upgradeable: $pkg $LATEST_VERSION\n"
+        echo -e "Changes:\n$LATEST_BODY\n"
       else
-        DRY_RUN_MODE=false
-      fi
-      
-
-
-      if [ "$QUIET_MODE" == "true" ]; then
-SKIP_FZF_PROMPT="$FZF_DEFAULT_OPTS"
-      else
-SKIP_FZF_PROMPT="$FZF_DEFAULT_OPTS"
-      fi
-      if [ "$DRY_RUN_MODE" == "true" ]; then
-unset FZF_DEFAULT_OPTS
-SKIP_FZF_PROMPT=(-f=$pkg)
-DRY_RUN_PROMPT="[DRY-RUN MODE]"
+        ASK_TO_ACTION="Would you like to install?"
+        echo -e "$DRY_RUN_PROMPT Repository: $API_URL\n"
       fi
 
-pkg="$2"
-Package="$pkg"
+      echo "$DRY_RUN_PROMPT $ASK_TO_ACTION [y/N]"
+      read -r proceed
+      [[ $proceed == [yY]* ]] || { echo "Dibatalkan."; exit 0; }
+      [ "$DRY_RUN_MODE" = true ] && echo "$GLOBAL_NOTIF_DRY_RUN"
 
-  # Cek apakah paket sudah terpasang (ada di PATH)
-  if command -v "$pkg" >/dev/null 2>&1; then
-EXIST="true"
-  else
-EXIST="false"
-  fi
+      # Cek file .deb terbaru
+      fetch_latest_deb=$(jq -r 'first(.assets[].browser_download_url | select(endswith(".deb"))) // empty' <<< "$LATEST_JSON")
+      [ -n "$fetch_latest_deb" ] || { echo "No .deb asset found" >&2; exit 1; }
+      curl -fsSL --output /dev/null "$fetch_latest_deb" || { echo "Download URL is invalid" >&2; exit 3; }
 
-  # Ambil versi terpasang (jika ada)
-INSTALLED_VERSION=$(dpkg -s "$pkg" 2>/dev/null | awk '/Version/ {print $2}' | cut -d- -f1)
+      # Dependensi dari info.json
+      handle_deps "$pkg" "$DRY_RUN_MODE" || exit $?
 
-  # Ambil versi terbaru dari GitHub
-API_URL="https://api.github.com/repos/luisadha/$pkg/releases/latest"
-LATEST_JSON=$(curl -sSL "$API_URL")
-LATEST_VERSION=$(echo "$LATEST_JSON" | jq -r .tag_name | sed 's/^v//')
-LATEST_BODY=$(echo "$LATEST_JSON" | jq -r .body)
+      # Pilih endpoint dan install
+      read -r __url__ __endpoint__ < <(
+        curl -s "${NEPI}" |
+          html2text |
+          awk -v rilis="$fetch_latest_deb" '{
+            endpoint=gensub(".*/", "", "g", $0);
+            full="https://luisadha.github.io/" endpoint;
+            print full "\t" endpoint "\t" rilis;
+          }' |
+          fzf --no-input --header-first --with-nth=2 \
+              --header="$INSTALL: " \
+              --delimiter=$'\t' \
+              "${fzf_args[@]}" -q "$pkg"
+      ) || true
 
-if [ "$EXIST" = true ]; then
-    if [ "$LATEST_VERSION" = "null" ]; then
-      echo "No release data found for $pkg."
-      exit 1
-    fi
-
-  if dpkg -s "$pkg" >/dev/null 2>&1; then
-      echo "$pkg" >> "$PKG_SHARE_NENE/pkg-installed"
-      sort -u "$PKG_SHARE_NENE/pkg-installed" -o "$PKG_SHARE_NENE/pkg-installed"
-      dpkg-query -W -f='${Package}\t${Description}\t' "$pkg"
-    fi
-
-  # Tentukan pesan aksi
-  if [ "$INSTALLED_VERSION" = "$LATEST_VERSION" ]; then
-    echo -ne "already up to date (v$INSTALLED_VERSION).\n"
+      # Catat hanya kalau benar-benar terpasang
+      if [ "$DRY_RUN_MODE" = false ] &&
+         dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed'; then
+        record_installed "$pkg"
+      fi
       exit 0
-    else
-ASK_TO_ACTION="Would you like to upgrade?"
-      echo -e "Current: $pkg $INSTALLED_VERSION"
-      echo -e "Upgradeable: $pkg $LATEST_VERSION\n"
-      echo -e "Changes:\n$LATEST_BODY\n"
-    fi
-  else
-ASK_TO_ACTION="Would you like to install?"
-    echo -e "$DRY_RUN_PROMPT Repository: $API_URL\n"
-  fi
-
-  echo "$DRY_RUN_PROMPT $ASK_TO_ACTION"
-  read -r proceed
-
-  __dry_run_ifi 2>/dev/null
-
-# Ambil file .deb terbaru
 
 
-set -euo pipefail
 
-fetch_latest_deb="$(
-  jq -r '
-    .assets[]
-    | select(.browser_download_url | endswith(".deb"))
-    | .browser_download_url
-  ' <<< "$LATEST_JSON"
-)"
-
-if [ -z "$fetch_latest_deb" ]; then
-  echo "No .deb asset found" >&2
-  exit 1
-fi
-
-if ! curl --silent --location --fail \
-  --output /dev/null \
-  "$fetch_latest_deb"
-then
-  echo "Download URL is invalid" >&2
-  exit 2
-fi
-
-echo "$pkg" >> "$PKG_SHARE_NENE/pkg-installed"
-sort -u "$PKG_SHARE_NENE/pkg-installed" -o "$PKG_SHARE_NENE/pkg-installed"
-
-  # Pilih endpoint dan install
-  read -r __url__ __endpoint__ < <(
-    curl -s "${NEPI}" | \
-      html2text | \
-      awk -v rilis="$fetch_latest_deb" '{
-        endpoint=gensub(".*/", "", "g", $0);
-        full="https://luisadha.github.io/" endpoint;
-        print full "\t" endpoint "\t" rilis;
-      }' |
-      fzf --no-input --header-first --with-nth=2 \
-          --header="$INSTALL: " \
-          --delimiter=$'\t' \
-          "${SKIP_FZF_PROMPT}" -q ${pkg} );
-      exit $?;
       ;;
     -m|--mode-online)                       # separate: -m 1 / --mode-online 1
       [[ $# -ge 2 ]] || { echo "Argument required for $1 <0|1>" >&2; exit 2; }
